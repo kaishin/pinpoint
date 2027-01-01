@@ -3,6 +3,7 @@
   import CanvasStage from "./components/CanvasStage.svelte";
   import CommentSidebar from "./components/CommentSidebar.svelte";
   import ConfirmDialog from "./components/ConfirmDialog.svelte";
+  import DocumentStage from "./components/DocumentStage.svelte";
   import ImageStrip from "./components/ImageStrip.svelte";
   import Toolbar from "./components/Toolbar.svelte";
   import {
@@ -20,6 +21,11 @@
   let spacePressed = $state(false);
   let isDragOver = $state(false);
   let dragDepth = 0;
+
+  let imageComment = $derived(
+    store.editingComment && "x" in store.editingComment ? store.editingComment : null
+  );
+  let imageDraft = $derived(store.draftPin && "x" in store.draftPin ? store.draftPin : null);
   let showClearConfirm = $state(false);
 
   onMount(() => {
@@ -69,7 +75,7 @@
       return;
     }
 
-    if (event.code === "Space" && !isEditableTarget(event.target)) {
+    if (event.code === "Space" && store.activeImage && !isEditableTarget(event.target)) {
       event.preventDefault();
       spacePressed = true;
       return;
@@ -103,7 +109,18 @@
       return;
     }
 
-    if (store.selectedCommentId && !store.editingCommentId) {
+    if (
+      store.activeDocument &&
+      store.selectedCommentId &&
+      !store.editingCommentId &&
+      (event.key === "Delete" || event.key === "Backspace")
+    ) {
+      event.preventDefault();
+      store.deleteComment(store.selectedCommentId);
+      return;
+    }
+
+    if (store.activeImage && store.selectedCommentId && !store.editingCommentId) {
       const step = event.shiftKey ? 10 : 1;
       if (event.key === "ArrowUp") {
         event.preventDefault();
@@ -233,14 +250,14 @@
 
 <div class="app-shell">
   <Toolbar
-    hasImages={store.images.length > 0}
+    hasFiles={store.items.length > 0}
     hasActiveImage={store.activeImage !== null}
     {zoomLabel}
     isExportingBundle={store.isExportingBundle}
     isSession={store.isSession}
     isSending={store.isSending}
     onSendToAgent={() => void store.sendToAgent()}
-    onOpenImages={() => fileInputEl?.click()}
+    onOpenFiles={() => fileInputEl?.click()}
     onOpenFolder={() => folderInputEl?.click()}
     onZoomIn={() => canvasStageRef?.zoomByFactor(1.25)}
     onZoomOut={() => canvasStageRef?.zoomByFactor(0.8)}
@@ -275,43 +292,66 @@
 
   <div class="workspace">
     <ImageStrip
-      images={store.images}
+      items={store.items}
       activeImageId={store.activeImageId}
       loading={store.sessionLoading}
       duplicateFileNames={store.duplicateFileNames}
       onSelect={(id) => store.selectImage(id)}
-      onRemove={(id) => store.removeImage(id)}
+      onRemove={(id) => store.removeItem(id)}
     />
 
-    <CanvasStage
-      bind:this={canvasStageRef}
-      image={store.activeImage}
-      isLoading={store.sessionLoading !== null}
-      selectedCommentId={store.selectedCommentId}
-      editingComment={store.editingComment}
-      draftPin={store.draftPin}
-      editorText={store.editorText}
-      centerRequestCounter={store.centerRequestCounter}
-      {spacePressed}
-      onViewportChange={(imageId, vp) => store.updateViewport(imageId, vp)}
-      onZoomChange={(label) => {
-        zoomLabel = label;
-      }}
-      onStartDraftPin={(x, y) => store.startDraftPin(x, y)}
-      onEditorInput={(text) => store.setEditorText(text)}
-      onCommitDraftPin={(text) => store.commitDraftPin(text)}
-      onCancelDraftPin={() => store.cancelDraftPin()}
-      onFlushEditor={() => store.flushEditor()}
-      onSelectComment={(id, opts) => store.selectComment(id, opts)}
-      onUpdateCommentText={(id, text) => store.updateCommentText(id, text)}
-      onCloseEditor={() => store.closeEditor()}
-      onMoveComment={(id, x, y, persistNow) => store.moveComment(id, x, y, persistNow)}
-      onDeleteComment={(id) => store.deleteComment(id)}
-      onOpenImages={() => fileInputEl?.click()}
-    />
+    {#if store.activeDocument}
+      {#key store.activeDocument.id}
+        <DocumentStage
+          document={store.activeDocument}
+          selectedCommentId={store.selectedCommentId}
+          editingComment={store.editingComment}
+          draft={store.draftPin}
+          editorText={store.editorText}
+          centerRequestCounter={store.centerRequestCounter}
+          onScroll={(id, top) => store.updateScroll(id, top)}
+          onStartDraft={(range) => store.startDraftComment(range)}
+          onEditorInput={(text) => store.setEditorText(text)}
+          onCommitDraft={(text) => store.commitDraftPin(text)}
+          onCancelDraft={() => store.cancelDraftPin()}
+          onFlushEditor={() => store.flushEditor()}
+          onSelectComment={(id, opts) => store.selectComment(id, opts)}
+          onUpdateCommentText={(id, text) => store.updateCommentText(id, text)}
+          onCloseEditor={() => store.closeEditor()}
+          onDeleteComment={(id) => store.deleteComment(id)}
+        />
+      {/key}
+    {:else}
+      <CanvasStage
+        bind:this={canvasStageRef}
+        image={store.activeImage}
+        isLoading={store.sessionLoading !== null}
+        selectedCommentId={store.selectedCommentId}
+        editingComment={imageComment}
+        draftPin={imageDraft}
+        editorText={store.editorText}
+        centerRequestCounter={store.centerRequestCounter}
+        {spacePressed}
+        onViewportChange={(imageId, vp) => store.updateViewport(imageId, vp)}
+        onZoomChange={(label) => {
+          zoomLabel = label;
+        }}
+        onStartDraftPin={(x, y) => store.startDraftPin(x, y)}
+        onEditorInput={(text) => store.setEditorText(text)}
+        onCommitDraftPin={(text) => store.commitDraftPin(text)}
+        onCancelDraftPin={() => store.cancelDraftPin()}
+        onFlushEditor={() => store.flushEditor()}
+        onSelectComment={(id, opts) => store.selectComment(id, opts)}
+        onUpdateCommentText={(id, text) => store.updateCommentText(id, text)}
+        onCloseEditor={() => store.closeEditor()}
+        onMoveComment={(id, x, y, persistNow) => store.moveComment(id, x, y, persistNow)}
+        onDeleteComment={(id) => store.deleteComment(id)}
+        onOpenImages={() => fileInputEl?.click()}
+      />
+    {/if}
 
     <CommentSidebar
-      image={store.activeImage}
+      item={store.activeItem}
       selectedCommentId={store.selectedCommentId}
       showBaseFolder={!store.isSession}
       baseFolder={store.baseFolder}
@@ -334,7 +374,7 @@
 
   {#if isDragOver}
     <div class="drop-overlay" aria-hidden="true">
-      <div class="drop-box">Drop images or folders to open</div>
+      <div class="drop-box">Drop images, Markdown files, or folders to open</div>
     </div>
   {/if}
 
@@ -359,8 +399,8 @@
 
   <ConfirmDialog
     open={showClearConfirm}
-    title="Clear all images and comments?"
-    message="This removes all opened images and saved annotations from this browser. This cannot be undone."
+    title="Clear all files and comments?"
+    message="This removes all opened files and saved annotations from this browser. This cannot be undone."
     confirmLabel="Clear all"
     onCancel={() => {
       showClearConfirm = false;
@@ -374,7 +414,7 @@
   <input
     bind:this={fileInputEl}
     type="file"
-    accept="image/*"
+    accept="image/*,.md,.markdown,.mdown,.mkd,text/markdown"
     multiple
     hidden
     onchange={handleFileInputChange}

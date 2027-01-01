@@ -5,12 +5,13 @@ import {join} from "node:path";
 import {parseArgs} from "node:util";
 import {startSession} from "./session-server.mjs";
 
-const HELP = `Usage: pinpoint <image or folder>... [options]
+const HELP = `Usage: pinpoint <image, Markdown file, or folder>... [options]
 
-Opens the images in the browser. Comments are saved to disk while the person types.
+Opens images and Markdown files in the browser. A folder gives every image inside it.
+Point at pixels in an image, or select text in a document, to comment. Comments are saved to disk while the person types.
 The command ends, and prints the comments, when the person presses "Send to agent".
 
-  --out <file.json>   Where to save (default: pinpoint-annotations.json next to the images)
+  --out <file.json>   Where to save (default: pinpoint-annotations.json next to the files)
   --port <number>     Port to try first (default: 4177)
   --host <address>    Address to listen on (default: 127.0.0.1, this computer only).
                       0.0.0.0 lets other devices on your networks open it, without a password
@@ -50,7 +51,7 @@ try {
       process.exit(0);
     }
   });
-  console.log(`Images: ${session.images.length}`);
+  console.log(`Files: ${session.images.length}`);
   console.log(`Open: ${session.url}`);
   if (values["proxy-url"]) console.log(`Through the proxy: ${values["proxy-url"]}`);
   for (const url of session.remoteUrls) console.log(`Other devices: ${url}`);

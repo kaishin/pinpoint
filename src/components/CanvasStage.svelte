@@ -23,7 +23,7 @@
   } from "../lib/gestures";
   import {samplePixelColor} from "../lib/image-loader";
   import {computePinGeometry, drawPin} from "../lib/render-exports";
-  import type {DraftPin} from "../lib/store.svelte";
+  import type {DraftPinData} from "../lib/pins";
   import type {LoadedImage, PinComment, PixelPoint, ScreenPoint, Viewport} from "../lib/types";
   import PinEditor from "./PinEditor.svelte";
 
@@ -32,7 +32,7 @@
     isLoading: boolean;
     selectedCommentId: string | null;
     editingComment: PinComment | null;
-    draftPin: DraftPin | null;
+    draftPin: DraftPinData | null;
     editorText: string;
     centerRequestCounter: number;
     spacePressed: boolean;
@@ -800,25 +800,25 @@
   {#if !image && isLoading}
     <div class="empty-state" role="status">
       <div class="empty-card">
-        <h1>Loading images…</h1>
-        <p>Each image appears as soon as it arrives.</p>
+        <h1>Loading files…</h1>
+        <p>Each file appears as soon as it arrives.</p>
       </div>
     </div>
   {:else if !image}
     <div class="empty-state">
       <div class="empty-card">
-        <h1>Pinpoint exact pixels for your agent</h1>
+        <h1>Pinpoint exact spots for your agent</h1>
         <p>
-          Open images, click exact spots, and copy structured Markdown or download a bundle with
-          pixel coordinates, marked copies, and close crops.
+          Open images or Markdown files, comment on exact pixels or passages, and copy structured
+          Markdown or download a bundle with exact positions, marked copies, and close crops.
         </p>
         <div class="empty-actions">
           <button type="button" class="btn btn-primary" onclick={onOpenImages}>
-            Open images
+            Open files
           </button>
         </div>
         <ul class="empty-hints">
-          <li>Drop one or more image files, or an entire folder</li>
+          <li>Drop one or more image or Markdown files, or an entire folder</li>
           <li>Paste screenshots directly with Cmd/Ctrl + V</li>
           <li>Everything stays in your browser with no network requests</li>
         </ul>
@@ -840,9 +840,7 @@
       {#key activeEditorAnchor.isNew ? `draft-${activeEditorAnchor.x}-${activeEditorAnchor.y}` : activeEditorAnchor.id}
         <PinEditor
           pinNumber={activeEditorAnchor.number}
-          x={activeEditorAnchor.x}
-          y={activeEditorAnchor.y}
-          color={activeEditorAnchor.color}
+          placeholder="Describe what should change at this pixel…"
           text={editorText}
           isNew={activeEditorAnchor.isNew}
           anchorX={activeEditorAnchor.anchorX}
@@ -867,7 +865,17 @@
           onDelete={activeEditorAnchor.id
             ? () => onDeleteComment(activeEditorAnchor.id!)
             : undefined}
-        />
+        >
+          {#snippet target()}
+            <span class="coords mono">({activeEditorAnchor.x}, {activeEditorAnchor.y})</span>
+            {#if activeEditorAnchor.color}
+              <span class="swatch" style={`background:${activeEditorAnchor.color}`} aria-hidden="true"></span>
+              <span class="color-text mono">{activeEditorAnchor.color}</span>
+            {:else}
+              <span class="color-text mono">transparent</span>
+            {/if}
+          {/snippet}
+        </PinEditor>
       {/key}
     {/if}
 
@@ -1017,5 +1025,23 @@
     display: flex;
     flex-direction: column;
     gap: 5px;
+  }
+
+  .coords {
+    color: var(--text);
+    font-weight: 500;
+  }
+
+  .swatch {
+    width: 10px;
+    height: 10px;
+    border-radius: 2px;
+    border: 1px solid var(--border-strong);
+    flex-shrink: 0;
+  }
+
+  .color-text {
+    color: var(--text-muted);
+    font-size: 11px;
   }
 </style>

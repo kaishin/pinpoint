@@ -1,13 +1,13 @@
 <script lang="ts">
   interface Props {
-    hasImages: boolean;
+    hasFiles: boolean;
     hasActiveImage: boolean;
     zoomLabel: string;
     isExportingBundle: boolean;
     isSession: boolean;
     isSending: boolean;
     onSendToAgent: () => void;
-    onOpenImages: () => void;
+    onOpenFiles: () => void;
     onOpenFolder: () => void;
     onZoomIn: () => void;
     onZoomOut: () => void;
@@ -20,14 +20,14 @@
   }
 
   let {
-    hasImages,
+    hasFiles,
     hasActiveImage,
     zoomLabel,
     isExportingBundle,
     isSession,
     isSending,
     onSendToAgent,
-    onOpenImages,
+    onOpenFiles,
     onOpenFolder,
     onZoomIn,
     onZoomOut,
@@ -53,7 +53,7 @@
       <span>Pinpoint</span>
     </div>
     <span class="divider" aria-hidden="true"></span>
-    <button type="button" class="btn" onclick={onOpenImages}>Open images</button>
+    <button type="button" class="btn" onclick={onOpenFiles}>Open files</button>
     <button type="button" class="btn" onclick={onOpenFolder}>Open folder</button>
   </div>
 
@@ -92,7 +92,7 @@
       <button
         type="button"
         class="btn btn-primary"
-        disabled={!hasImages || isSending}
+        disabled={!hasFiles || isSending}
         onclick={onSendToAgent}
       >
         {isSending ? "Sending…" : "Send to agent"}
@@ -101,7 +101,7 @@
       <button
         type="button"
         class="btn btn-primary"
-        disabled={!hasImages}
+        disabled={!hasFiles}
         onclick={onCopyForAgent}
       >
         Copy for agent
@@ -110,7 +110,7 @@
     <button
       type="button"
       class="btn"
-      disabled={!hasImages}
+      disabled={!hasFiles}
       onclick={onDownloadJson}
       title="Download annotations.json"
     >
@@ -119,7 +119,7 @@
     <button
       type="button"
       class="btn"
-      disabled={!hasImages || isExportingBundle}
+      disabled={!hasFiles || isExportingBundle}
       onclick={onDownloadBundle}
       title="Download zip with JSON, Markdown, originals, marked copies, and pixel crops"
     >
@@ -129,7 +129,7 @@
     <button
       type="button"
       class="btn btn-danger"
-      disabled={!hasImages}
+      disabled={!hasFiles}
       onclick={onRequestClearAll}
     >
       Clear all

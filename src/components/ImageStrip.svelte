@@ -1,8 +1,8 @@
 <script lang="ts">
-  import type {LoadedImage} from "../lib/types";
+  import type {LoadedItem} from "../lib/types";
 
   interface Props {
-    images: LoadedImage[];
+    items: LoadedItem[];
     activeImageId: string | null;
     loading: {done: number; total: number | null} | null;
     duplicateFileNames: Set<string>;
@@ -10,26 +10,26 @@
     onRemove: (id: string) => void;
   }
 
-  let {images, activeImageId, loading, duplicateFileNames, onSelect, onRemove}: Props =
+  let {items, activeImageId, loading, duplicateFileNames, onSelect, onRemove}: Props =
     $props();
 </script>
 
-<aside class="strip" aria-label="Opened images">
+<aside class="strip" aria-label="Opened files">
   <div class="strip-header">
-    <h2>Images</h2>
-    <span class="count mono">{images.length}</span>
+    <h2>Files</h2>
+    <span class="count mono">{items.length}</span>
   </div>
 
   {#if loading}
     <p class="empty" role="status">
       Loading{loading.total === null ? "" : ` ${loading.done} of ${loading.total}`}…
     </p>
-  {:else if images.length === 0}
-    <p class="empty">No images open.</p>
+  {:else if items.length === 0}
+    <p class="empty">No files open.</p>
   {/if}
-  {#if images.length > 0}
+  {#if items.length > 0}
     <ul class="list" role="list">
-      {#each images as img (img.id)}
+      {#each items as img (img.id)}
         <li class={img.id === activeImageId ? "item active" : "item"}>
           <button
             type="button"
@@ -39,7 +39,9 @@
             title={img.path}
           >
             <div class="thumb-wrap">
-              {#if img.thumbnailUrl}
+              {#if "parsed" in img}
+                <span class="thumb-text mono" aria-hidden="true">MD</span>
+              {:else if img.thumbnailUrl}
                 <img src={img.thumbnailUrl} alt="" class="thumb" />
               {/if}
             </div>
@@ -59,8 +61,12 @@
                 </div>
               {/if}
               <div class="dims mono">
-                {img.width}×{img.height}{#if img.isJpeg && img.orientation !== 1}
-                  · EXIF {img.orientation}
+                {#if "parsed" in img}
+                  {img.parsed.lineCount} lines
+                {:else}
+                  {img.width}×{img.height}{#if img.isJpeg && img.orientation !== 1}
+                    · EXIF {img.orientation}
+                  {/if}
                 {/if}{#if img.source === "pasted"}
                   · pasted
                 {/if}
@@ -180,6 +186,16 @@
     max-height: 100%;
     display: block;
     object-fit: contain;
+  }
+
+  .thumb-text {
+    width: 100%;
+    line-height: 38px;
+    text-align: center;
+    background: var(--bg-panel);
+    color: var(--text-muted);
+    font-size: 11px;
+    font-weight: 600;
   }
 
   .meta {

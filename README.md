@@ -1,8 +1,8 @@
 # Pinpoint
 
-A local, static single-page app for marking exact pixels on images and handing unambiguous feedback to a coding or design agent.
+A local, static single-page app for marking exact pixels on images, or passages in rendered Markdown, and handing unambiguous feedback to a coding or design agent.
 
-Images never leave the browser. There is no account, no analytics, and no CDN. The app makes no network requests at run time, except to its own local launcher when you start it from the command line.
+Files never leave the browser. There is no account, no analytics, and no CDN. The app makes no network requests at run time, except to its own local launcher when you start it from the command line.
 
 ## Running locally
 
@@ -20,26 +20,28 @@ Other scripts:
 - `pnpm build` — build static output to `dist/`
 - `pnpm preview` — serve the built `dist/` folder locally
 
-## Open images for someone from the command line
+## Open files for someone from the command line
 
-An agent, or a person, can open Pinpoint with the images already loaded:
+An agent, or a person, can open Pinpoint with images and Markdown files already loaded:
 
 ```sh
 pnpm build                                  # once
-node bin/pinpoint.mjs <image or folder>...  # or: pnpm open <image or folder>...
+node bin/pinpoint.mjs <image, Markdown file, or folder>...  # or: pnpm open ...
 ```
 
-- The browser opens with every image loaded. Nothing has to be picked, dropped, or typed.
+- A folder gives every image inside it. Name Markdown files one by one, or with a pattern such as
+  `docs/*.md`.
+- The browser opens with every file loaded. Nothing has to be picked, dropped, or typed.
 - Comments are saved while the person types, to `pinpoint-annotations.json` and `.md` in the folder
-  that holds the images (`--out <file.json>` changes that). An older file there is renamed, not replaced.
+  that holds the files (`--out <file.json>` changes that). An older file there is renamed, not replaced.
 - The command waits. When the person presses **Send to agent**, it prints the comments as Markdown and
   ends with exit code 0. An agent can run it in the background and continue when it ends.
-- `absolutePath` is the real path of every image.
-- Opening the same, unchanged images again brings their comments back.
-- The server listens on this computer only, and gives out only the listed images.
+- `absolutePath` is the real path of every file.
+- Opening the same, unchanged files again brings their comments back.
+- The server listens on this computer only, and gives out only the listed files.
 - `--host 0.0.0.0` also lets other devices on your networks open it, over the LAN or a VPN such as
   Tailscale. The command prints the addresses. There is no password: anyone who can reach the address
-  can see the images and change the comments. Comment from one device at a time, because each browser
+  can see the files and change the comments. Comment from one device at a time, because each browser
   keeps its own copy and the last save wins.
 - Some browsers refuse plain `http`. For an `https` address on your Tailscale devices only, run
   `tailscale serve --https=8443 4177` next to Pinpoint, and start Pinpoint with
@@ -47,9 +49,11 @@ node bin/pinpoint.mjs <image or folder>...  # or: pnpm open <image or folder>...
 
 ## Runtime dependencies
 
-**Zero runtime dependencies.**
+**Nothing to install or load at run time.** Everything is compiled into `dist/`, so `package.json` has no `dependencies` block.
 
-Svelte compiles to vanilla JavaScript at build time, so `package.json` has no `dependencies` block:
+One set of libraries is part of that build: `mdast-util-from-markdown` with its GFM and front matter extensions, and `decode-named-character-reference`. They parse Markdown as CommonMark and GFM define it, and give the source position of every piece of text. Comments on documents need those positions.
+
+The rest is our own code:
 
 - **Coordinate math, gestures, and EXIF orientation parsing**: pure TypeScript modules (`src/lib/coordinates.ts`, `src/lib/gestures.ts`, `src/lib/exif.ts`).
 - **SHA-256 hashing**: browser `crypto.subtle.digest("SHA-256", ...)` with a pure TypeScript fallback (`src/lib/hash.ts`) for non-secure origins.
@@ -63,8 +67,10 @@ Svelte compiles to vanilla JavaScript at build time, so `package.json` has no `d
 - **Navigate**: drag the canvas, hold `Space` + drag, or use two-finger scroll to pan. Scroll wheel, trackpad pinch (including Safari `gesturestart`/`gesturechange`), touch-screen two-finger pinch, `+`/`-`, `0` (Fit), and `1` (100%) control zoom. The lower zoom limit is `min(5%, fitZoom)` so very tall or wide screenshots fit completely. When zoomed in above 100%, image smoothing turns off so individual pixels can be targeted directly.
 - **Annotate**: click any pixel inside the image to drop a numbered pin and open the editor. Press `Cmd/Ctrl + Enter` to save, or `Escape` / **Cancel** to discard. Any non-empty draft or edit is automatically saved to its pixel if the editor closes for any other reason (clicking another spot, another pin, another image, exporting, cancelling **Clear all**, or closing/reloading the page). Empty drafts are dropped.
 - **Edit and adjust**: click a pin or comment to select it, drag a pin (from its tip or its number badge without jumping) to move it, nudge a selected pin by 1 image pixel with the arrow keys (`Shift + Arrow` moves 10 px), or delete with Undo (`Cmd/Ctrl + Z` or the Undo button).
+- **Comment on Markdown**: select text in the rendered document, then press **Comment** or `C`. The passage stays highlighted, with its number in the margin. Click the highlight or the number to edit the comment. To comment on another passage, delete the comment and add a new one.
+- **What a document shows**: GitHub-style Markdown (tables, task lists, footnotes) and front matter. Raw HTML is shown as written and never runs. Images in a document are shown by name only, because the page loads nothing on its own.
 - **Folder on disk**: optionally enter a base directory once so exports include `absolutePath` when unambiguous.
-- **Persistence**: images, comments, pin numbers, viewports, and the base folder are stored in IndexedDB across reloads. **Clear all** asks for confirmation first.
+- **Persistence**: images, documents, comments, pin numbers, viewports, and the base folder are stored in IndexedDB across reloads. **Clear all** asks for confirmation first.
 
 ## Export format
 
@@ -123,6 +129,44 @@ Notes:
 - `crop` is included only in the zip bundle where crop PNGs exist.
 - Images reviewed without comments remain in `images` with `"comments": []`.
 
+### Documents
+
+When a Markdown file is open, `annotations.json` also has `textPositions`, a sentence that explains the positions, and `documents`:
+
+```json
+{
+  "documents": [
+    {
+      "id": "doc-2",
+      "file": "plan.md",
+      "path": "docs/plan.md",
+      "absolutePath": "/Users/dev/app/docs/plan.md",
+      "sha256": "...",
+      "type": "text/markdown",
+      "bytes": 1834,
+      "lines": 52,
+      "comments": [
+        {
+          "id": "doc-2/c-1",
+          "number": 1,
+          "quote": "the new launcher",
+          "startLine": 7,
+          "startColumn": 11,
+          "endLine": 7,
+          "endColumn": 28,
+          "source": "the new [launcher",
+          "text": "Say which launcher."
+        }
+      ]
+    }
+  ]
+}
+```
+
+- `quote` is the text as the person saw it. `source` is the Markdown between the two positions, so it can hold part of the markup.
+- Lines and columns start at 1. Columns count UTF-16 units. The end is just after the last character.
+- `images` is always present, and is empty when only documents are open.
+
 ### Markdown (`Copy for agent` and `annotations.md`)
 
 - Begins with a short guide explaining displayed pixels, instructing the agent to verify a file's full SHA-256 hash before trusting any file path, explaining verbatim comment fences, and (when present) EXIF `raw (x, y)` coordinates.
@@ -135,7 +179,7 @@ Notes:
 
 - `annotations.json` — full `pinpoint/1` payload with `crop` paths populated
 - `annotations.md` — Markdown handoff with crop paths included
-- `originals/<id>-<filename>` — exact original file bytes
+- `originals/<id>-<filename>` — exact original file bytes, of images and documents
 - `marked/<id>-<stem>.png` — displayed image with matching numbered pins drawn on it
 - `crops/<id>-c-<number>.png` — 5× nearest-neighbor close-up (65×65 source pixels) centered on `(x, y)` with a non-occluding target pixel frame, crosshair, and coordinate footer
 

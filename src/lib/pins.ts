@@ -1,27 +1,39 @@
-import type {PinComment} from "./types";
+import type {AnyComment, PinComment, TextComment} from "./types";
 
-export interface ImagePinState {
-  id: string;
-  nextPinNumber: number;
-  comments: PinComment[];
+export type PinAnchor = Pick<PinComment, "x" | "y" | "color">;
+export type TextAnchor = Pick<TextComment, "start" | "end">;
+
+type CommentWith<A> = A extends PinAnchor ? PinComment : TextComment;
+
+function anchorOf(input: PinAnchor | TextAnchor): PinAnchor | TextAnchor {
+  return "start" in input
+    ? {start: input.start, end: input.end}
+    : {x: input.x, y: input.y, color: input.color};
 }
 
-export function addPinComment(
-  image: ImagePinState,
-  input: {x: number; y: number; color: string | null; text: string; now?: string}
-): {comment: PinComment; nextPinNumber: number; comments: PinComment[]} {
+/** An image or a document: anything that holds numbered comments. */
+export interface CommentItemState<C extends AnyComment = AnyComment> {
+  id: string;
+  nextPinNumber: number;
+  comments: C[];
+}
+
+export type ImagePinState = CommentItemState<PinComment>;
+
+export function addPinComment<A extends PinAnchor | TextAnchor>(
+  image: {id: string; nextPinNumber: number; comments: Array<CommentWith<A>>},
+  input: A & {text: string; now?: string}
+): {comment: CommentWith<A>; nextPinNumber: number; comments: Array<CommentWith<A>>} {
   const number = image.nextPinNumber;
   const timestamp = input.now ?? new Date().toISOString();
-  const comment: PinComment = {
+  const comment = {
     id: `${image.id}/c-${number}`,
     number,
-    x: input.x,
-    y: input.y,
-    color: input.color,
+    ...anchorOf(input),
     text: input.text.replace(/\r\n?/g, "\n"),
     createdAt: timestamp,
     updatedAt: timestamp
-  };
+  } as CommentWith<A>;
   return {
     comment,
     nextPinNumber: number + 1,
@@ -29,10 +41,10 @@ export function addPinComment(
   };
 }
 
-export function removePinComment(
-  comments: ReadonlyArray<PinComment>,
+export function removePinComment<C extends AnyComment>(
+  comments: ReadonlyArray<C>,
   commentId: string
-): {removed: PinComment | null; comments: PinComment[]} {
+): {removed: C | null; comments: C[]} {
   const target = comments.find((c) => c.id === commentId) ?? null;
   if (!target) {
     return {removed: null, comments: [...comments]};
@@ -43,44 +55,46 @@ export function removePinComment(
   };
 }
 
-export function restorePinComment(
-  comments: ReadonlyArray<PinComment>,
-  comment: PinComment
-): PinComment[] {
+export function restorePinComment<C extends AnyComment>(
+  comments: ReadonlyArray<C>,
+  comment: C
+): C[] {
   if (comments.some((c) => c.id === comment.id)) {
     return [...comments];
   }
   return [...comments, {...comment}].sort((a, b) => a.number - b.number);
 }
 
-export interface DraftPinData {
+/** `imageId` is the id of the image or document. Saved drafts use this name. */
+interface DraftTarget {
   imageId: string;
   number: number;
-  x: number;
-  y: number;
-  color: string | null;
 }
 
-export interface EditorFlushResult {
+export type DraftPinData = DraftTarget & PinAnchor;
+export type DraftTextData = DraftTarget & TextAnchor;
+export type DraftData = DraftPinData | DraftTextData;
+
+export interface EditorFlushResult<C extends AnyComment = AnyComment> {
   action: "commit-draft" | "update-comment" | "drop-draft" | "noop";
   imageId: string | null;
-  comment: PinComment | null;
+  comment: C | null;
   nextPinNumber?: number;
-  comments?: PinComment[];
+  comments?: C[];
 }
 
 /**
  * Pure rule for auto-saving or dropping active editor text whenever the editor
  * closes for any reason other than Escape or Cancel.
  */
-export function flushEditorState(input: {
-  images: ReadonlyArray<ImagePinState>;
-  draftPin: DraftPinData | null;
+export function flushEditorState<C extends AnyComment>(input: {
+  images: ReadonlyArray<CommentItemState<C>>;
+  draftPin: DraftData | null;
   editingImageId: string | null;
   editingCommentId: string | null;
   editorText: string;
   now?: string;
-}): EditorFlushResult {
+}): EditorFlushResult<C> {
   const normalized = input.editorText.replace(/\r\n?/g, "\n");
   const hasText = normalized.trim().length > 0;
 
@@ -92,19 +106,17 @@ export function flushEditorState(input: {
     if (!img) {
       return {action: "drop-draft", imageId: null, comment: null};
     }
-    const added = addPinComment(img, {
-      x: input.draftPin.x,
-      y: input.draftPin.y,
-      color: input.draftPin.color,
+    const added = addPinComment(img as CommentItemState, {
+      ...anchorOf(input.draftPin),
       text: normalized,
       now: input.now
     });
     return {
       action: "commit-draft",
       imageId: img.id,
-      comment: added.comment,
+      comment: added.comment as C,
       nextPinNumber: added.nextPinNumber,
-      comments: added.comments
+      comments: added.comments as C[]
     };
   }
 
@@ -117,7 +129,7 @@ export function flushEditorState(input: {
     if (target.text === normalized) {
       return {action: "noop", imageId: img.id, comment: target};
     }
-    const updatedComment: PinComment = {
+    const updatedComment: C = {
       ...target,
       text: normalized,
       updatedAt: input.now ?? new Date().toISOString()

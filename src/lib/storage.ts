@@ -1,8 +1,10 @@
-import type {StoredImageRecord} from "./types";
+import type {DraftData} from "./pins";
+import type {StoredDocumentRecord, StoredImageRecord} from "./types";
 
 let dbName = "pinpoint-db";
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_IMAGES = "images";
+const STORE_DOCUMENTS = "documents";
 const STORE_META = "meta";
 
 export interface StoredMeta {
@@ -13,13 +15,7 @@ export interface StoredMeta {
 }
 
 export interface PendingEditorSnapshot {
-  draftPin: {
-    imageId: string;
-    number: number;
-    x: number;
-    y: number;
-    color: string | null;
-  } | null;
+  draftPin: DraftData | null;
   editingImageId: string | null;
   editingCommentId: string | null;
   editorText: string;
@@ -83,6 +79,9 @@ function openDb(): Promise<IDBDatabase> {
       const db = req.result;
       if (!db.objectStoreNames.contains(STORE_IMAGES)) {
         db.createObjectStore(STORE_IMAGES, {keyPath: "id"});
+      }
+      if (!db.objectStoreNames.contains(STORE_DOCUMENTS)) {
+        db.createObjectStore(STORE_DOCUMENTS, {keyPath: "id"});
       }
       if (!db.objectStoreNames.contains(STORE_META)) {
         db.createObjectStore(STORE_META, {keyPath: "key"});
@@ -152,21 +151,29 @@ function runTx<T>(
 
 export async function loadAllStored(): Promise<{
   images: StoredImageRecord[];
+  documents: StoredDocumentRecord[];
   meta: StoredMeta;
 }> {
   if (typeof indexedDB === "undefined") {
-    return {images: [], meta: {...DEFAULT_META}};
+    return {images: [], documents: [], meta: {...DEFAULT_META}};
   }
-  return runTx("readonly", [STORE_IMAGES, STORE_META], async (tx) => {
+  return runTx("readonly", [STORE_IMAGES, STORE_DOCUMENTS, STORE_META], async (tx) => {
     const imagesReq = tx.objectStore(STORE_IMAGES).getAll() as IDBRequest<StoredImageRecord[]>;
+    const documentsReq = tx.objectStore(STORE_DOCUMENTS).getAll() as IDBRequest<
+      StoredDocumentRecord[]
+    >;
     const metaReq = tx.objectStore(STORE_META).get("settings") as IDBRequest<
       StoredMeta | undefined
     >;
 
-    const [images, meta] = await Promise.all([
+    const [images, documents, meta] = await Promise.all([
       new Promise<StoredImageRecord[]>((resolve, reject) => {
         imagesReq.onsuccess = () => resolve(imagesReq.result ?? []);
         imagesReq.onerror = () => reject(imagesReq.error);
+      }),
+      new Promise<StoredDocumentRecord[]>((resolve, reject) => {
+        documentsReq.onsuccess = () => resolve(documentsReq.result ?? []);
+        documentsReq.onerror = () => reject(documentsReq.error);
       }),
       new Promise<StoredMeta | undefined>((resolve, reject) => {
         metaReq.onsuccess = () => resolve(metaReq.result);
@@ -175,8 +182,10 @@ export async function loadAllStored(): Promise<{
     ]);
 
     images.sort((a, b) => a.order - b.order);
+    documents.sort((a, b) => a.order - b.order);
     return {
       images,
+      documents,
       meta: meta ?? {...DEFAULT_META}
     };
   });
@@ -200,6 +209,24 @@ export async function deleteStoredImage(id: string): Promise<void> {
   );
 }
 
+export async function saveStoredDocument(record: StoredDocumentRecord): Promise<void> {
+  if (typeof indexedDB === "undefined") {
+    return;
+  }
+  await runTx("readwrite", [STORE_DOCUMENTS], (tx) =>
+    tx.objectStore(STORE_DOCUMENTS).put(record)
+  );
+}
+
+export async function deleteStoredDocument(id: string): Promise<void> {
+  if (typeof indexedDB === "undefined") {
+    return;
+  }
+  await runTx("readwrite", [STORE_DOCUMENTS], (tx) =>
+    tx.objectStore(STORE_DOCUMENTS).delete(id)
+  );
+}
+
 export async function saveStoredMeta(meta: StoredMeta): Promise<void> {
   if (typeof indexedDB === "undefined") {
     return;
@@ -213,8 +240,9 @@ export async function clearAllStored(): Promise<void> {
   if (typeof indexedDB === "undefined") {
     return;
   }
-  await runTx("readwrite", [STORE_IMAGES, STORE_META], async (tx) => {
+  await runTx("readwrite", [STORE_IMAGES, STORE_DOCUMENTS, STORE_META], async (tx) => {
     tx.objectStore(STORE_IMAGES).clear();
+    tx.objectStore(STORE_DOCUMENTS).clear();
     tx.objectStore(STORE_META).clear();
   });
 }

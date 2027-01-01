@@ -105,6 +105,14 @@ button:disabled {
   border: 0;
 }
 
+::highlight(pinpoint-comment) {
+  background-color: rgba(37, 99, 235, 0.2);
+}
+
+::highlight(pinpoint-selected) {
+  background-color: rgba(37, 99, 235, 0.45);
+}
+
 .btn {
   display: inline-flex;
   align-items: center;

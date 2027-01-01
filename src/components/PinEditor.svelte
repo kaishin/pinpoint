@@ -1,11 +1,11 @@
 <script lang="ts">
-  import {onMount} from "svelte";
+  import {onMount, type Snippet} from "svelte";
 
   interface Props {
     pinNumber: number;
-    x: number;
-    y: number;
-    color: string | null;
+    /** What the comment is about, next to its number. */
+    target: Snippet;
+    placeholder: string;
     text: string;
     isNew: boolean;
     anchorX: number;
@@ -20,9 +20,8 @@
 
   let {
     pinNumber,
-    x,
-    y,
-    color,
+    target,
+    placeholder,
     text,
     isNew,
     anchorX,
@@ -94,27 +93,21 @@
   style={`left: ${left}px; top: ${top}px;`}
   role="dialog"
   tabindex="-1"
-  aria-label={`Comment for pin ${pinNumber}`}
+  aria-label={`Comment ${pinNumber}`}
   onpointerdown={(e) => e.stopPropagation()}
   onwheel={(e) => e.stopPropagation()}
 >
   <form onsubmit={handleSubmit}>
     <div class="editor-header">
       <span class="pin-tag mono">#{pinNumber}</span>
-      <span class="coords mono">({x}, {y})</span>
-      {#if color}
-        <span class="swatch" style={`background:${color}`} aria-hidden="true"></span>
-        <span class="color-text mono">{color}</span>
-      {:else}
-        <span class="color-text mono">transparent</span>
-      {/if}
+      {@render target()}
     </div>
 
     <textarea
       bind:this={textareaEl}
       value={text}
       rows="3"
-      placeholder="Describe what should change at this pixel…"
+      {placeholder}
       aria-label="Comment text"
       oninput={(e) => onInput(e.currentTarget.value)}
       onkeydown={handleKeydown}
@@ -176,24 +169,6 @@
     background: var(--accent);
     color: var(--accent-text);
     font-weight: 600;
-  }
-
-  .coords {
-    color: var(--text);
-    font-weight: 500;
-  }
-
-  .swatch {
-    width: 10px;
-    height: 10px;
-    border-radius: 2px;
-    border: 1px solid var(--border-strong);
-    flex-shrink: 0;
-  }
-
-  .color-text {
-    color: var(--text-muted);
-    font-size: 11px;
   }
 
   textarea {

@@ -3,7 +3,8 @@ import {
   flushEditorState,
   removePinComment,
   restorePinComment,
-  type DraftPinData
+  type CommentItemState,
+  type DraftData
 } from "./pins";
 import {
   buildExportData,
@@ -21,6 +22,8 @@ import {
   type IncomingFile
 } from "./image-loader";
 import {renderCropImagePng, renderMarkedImagePng} from "./render-exports";
+import {decodeMarkdown, isMarkdownFile, MarkdownDocument, type TextRange} from "./markdown";
+import {sha256Hex} from "./hash";
 import {
   currentSessionId,
   downloadSessionImages,
@@ -30,18 +33,26 @@ import {
 import {
   clearAllStored,
   clearPendingEditorSync,
+  deleteStoredDocument,
   deleteStoredImage,
   loadAllStored,
   savePendingEditorSync,
+  saveStoredDocument,
   saveStoredImage,
   saveStoredMeta,
   takePendingEditorSync,
   useSessionStorage
 } from "./storage";
-import type {LoadedImage, PinComment, StoredImageRecord, Viewport} from "./types";
+import type {
+  AnyComment,
+  LoadedDocument,
+  LoadedImage,
+  LoadedItem,
+  StoredDocumentRecord,
+  StoredImageRecord,
+  Viewport
+} from "./types";
 import {buildZip, type ZipEntry} from "./zip";
-
-export type DraftPin = DraftPinData;
 
 export interface NoticeItem {
   id: string;
@@ -50,7 +61,7 @@ export interface NoticeItem {
 
 interface DeletedCommentUndo {
   imageId: string;
-  comment: PinComment;
+  comment: AnyComment;
 }
 
 export interface ToastState {
@@ -98,6 +109,24 @@ function toStoredRecord(image: LoadedImage): StoredImageRecord {
   };
 }
 
+export function isDocument(item: LoadedItem): item is LoadedDocument {
+  return "parsed" in item;
+}
+
+function toStoredDocument(doc: LoadedDocument): StoredDocumentRecord {
+  const {parsed: _, ...record} = doc;
+  return {...record, comments: doc.comments.map((comment) => ({...comment}))};
+}
+
+/** Pins mark pixels. Comments in a document have no pin. */
+function labelOf(comment: AnyComment): string {
+  return `${"start" in comment ? "comment" : "pin"} #${comment.number}`;
+}
+
+function count(amount: number, noun: string): string {
+  return `${amount} ${noun}${amount === 1 ? "" : "s"}`;
+}
+
 function triggerDownload(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
@@ -111,10 +140,12 @@ function triggerDownload(blob: Blob, filename: string): void {
 
 export class PinpointStore {
   images = $state<LoadedImage[]>([]);
+  documents = $state<LoadedDocument[]>([]);
+  /** The open image or document. */
   activeImageId = $state<string | null>(null);
   selectedCommentId = $state<string | null>(null);
   editingCommentId = $state<string | null>(null);
-  draftPin = $state<DraftPin | null>(null);
+  draftPin = $state<DraftData | null>(null);
   editorText = $state<string>("");
   baseFolder = $state<string>("");
   errors = $state<NoticeItem[]>([]);
@@ -141,40 +172,51 @@ export class PinpointStore {
   sessionLoading = $state<{done: number; total: number | null} | null>(null);
   private viewportSaveTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
+  /** Images and documents in the order in which they were opened. */
+  get items(): LoadedItem[] {
+    return [...this.images, ...this.documents].sort((a, b) => a.order - b.order);
+  }
+
+  get activeItem(): LoadedItem | null {
+    return this.findItem(this.activeImageId);
+  }
+
   get activeImage(): LoadedImage | null {
-    if (!this.activeImageId) {
-      return null;
-    }
     return this.images.find((img) => img.id === this.activeImageId) ?? null;
   }
 
-  get selectedComment(): PinComment | null {
-    const img = this.activeImage;
-    if (!img || !this.selectedCommentId) {
-      return null;
-    }
-    return img.comments.find((c) => c.id === this.selectedCommentId) ?? null;
+  get activeDocument(): LoadedDocument | null {
+    return this.documents.find((doc) => doc.id === this.activeImageId) ?? null;
   }
 
-  get editingComment(): PinComment | null {
-    const img = this.activeImage;
-    if (!img || !this.editingCommentId) {
-      return null;
-    }
-    return img.comments.find((c) => c.id === this.editingCommentId) ?? null;
+  private findItem(id: string | null): LoadedItem | null {
+    return (
+      this.images.find((img) => img.id === id) ??
+      this.documents.find((doc) => doc.id === id) ??
+      null
+    );
+  }
+
+  private findComment(id: string | null): AnyComment | null {
+    const comments: AnyComment[] = this.activeItem?.comments ?? [];
+    return comments.find((c) => c.id === id) ?? null;
+  }
+
+  get selectedComment(): AnyComment | null {
+    return this.findComment(this.selectedCommentId);
+  }
+
+  get editingComment(): AnyComment | null {
+    return this.findComment(this.editingCommentId);
   }
 
   get totalCommentCount(): number {
-    let total = 0;
-    for (const img of this.images) {
-      total += img.comments.length;
-    }
-    return total;
+    return this.items.reduce((total, item) => total + item.comments.length, 0);
   }
 
   get duplicateFileNames(): Set<string> {
     const counts = new Map<string, number>();
-    for (const img of this.images) {
+    for (const img of this.items) {
       counts.set(img.file, (counts.get(img.file) ?? 0) + 1);
     }
     const dups = new Set<string>();
@@ -201,7 +243,7 @@ export class PinpointStore {
   }
 
   private async openSessionImages(): Promise<void> {
-    const open = new Set(this.images.flatMap((img) => img.absolutePath ?? []));
+    const open = new Set(this.items.flatMap((img) => img.absolutePath ?? []));
     try {
       const images = await listSessionImages(open);
       const total = open.size + images.length;
@@ -211,9 +253,9 @@ export class PinpointStore {
       for await (const item of downloadSessionImages(images)) {
         try {
           if (!item) {
-            throw new Error("The image did not arrive");
+            throw new Error("The file did not arrive");
           }
-          const id = await this.addImage(item);
+          const id = await this.addFile(item);
           if (!this.activeImageId) {
             this.selectImage(id);
           }
@@ -224,10 +266,10 @@ export class PinpointStore {
       }
       this.persistMeta();
       if (failed > 0) {
-        this.pushError(`${failed} of ${total} images did not load. Reload the page to try again.`);
+        this.pushError(`${failed} of ${total} files did not load. Reload the page to try again.`);
       }
     } catch {
-      this.pushError("Could not load the images of this session. Reload the page to try again.");
+      this.pushError("Could not load the files of this session. Reload the page to try again.");
     } finally {
       this.sessionLoading = null;
     }
@@ -235,21 +277,24 @@ export class PinpointStore {
 
   /** Everything the agent should see now, including text that is still being typed. */
   sessionSnapshot(): {json: string; markdown: string; count: number} {
-    const typed = flushEditorState({
-      images: this.images,
+    const typed = flushEditorState<AnyComment>({
+      images: this.items,
       draftPin: this.draftPin,
       editingImageId: this.activeImageId,
       editingCommentId: this.editingCommentId,
       editorText: this.editorText
     });
-    const images = this.images.map((img) =>
-      typed.comments && img.id === typed.imageId ? {...img, comments: typed.comments} : img
-    );
-    const data = buildExportData(images, {baseFolder: this.baseFolder});
+    const withTyped = <T extends LoadedItem>(items: T[]): T[] =>
+      items.map((item) =>
+        typed.comments && item.id === typed.imageId ? {...item, comments: typed.comments} : item
+      );
+    const images = withTyped(this.images);
+    const documents = withTyped(this.documents);
+    const data = buildExportData(images, {documents, baseFolder: this.baseFolder});
     return {
       json: serializeExportJson(data),
       markdown: renderMarkdown(data),
-      count: images.reduce((sum, img) => sum + img.comments.length, 0)
+      count: [...images, ...documents].reduce((sum, item) => sum + item.comments.length, 0)
     };
   }
 
@@ -296,7 +341,7 @@ export class PinpointStore {
 
   private async restore(): Promise<void> {
     try {
-      const {images: stored, meta} = await loadAllStored();
+      const {images: stored, documents: storedDocuments, meta} = await loadAllStored();
       this.baseFolder = meta.baseFolder;
       this.nextImageSeq = Math.max(1, meta.nextImageSeq);
 
@@ -322,23 +367,33 @@ export class PinpointStore {
         }
       }
 
+      const loadedDocuments: LoadedDocument[] = [];
+      for (const rec of storedDocuments) {
+        try {
+          const parsed = new MarkdownDocument(decodeMarkdown(rec.data));
+          loadedDocuments.push({...rec, parsed});
+          this.nextImageSeq = Math.max(this.nextImageSeq, Number(rec.id.split("-")[1]) + 1);
+        } catch {
+          this.pushError(`Could not restore "${rec.path}" from browser storage.`);
+        }
+      }
+      const items: LoadedItem[] = [...loaded, ...loadedDocuments];
+
       // Apply any editor text captured synchronously before page close/reload
       const pending = takePendingEditorSync();
       if (pending && pending.editorText.trim().length > 0) {
         const alreadySavedDraft =
           pending.draftPin !== null &&
-          loaded
+          items
             .find((i) => i.id === pending.draftPin!.imageId)
             ?.comments.some(
               (c) =>
                 c.number === pending.draftPin!.number &&
-                c.x === pending.draftPin!.x &&
-                c.y === pending.draftPin!.y &&
                 c.text === pending.editorText.replace(/\r\n?/g, "\n")
             );
         if (!alreadySavedDraft) {
-          const flushed = flushEditorState({
-            images: loaded,
+          const flushed = flushEditorState<AnyComment>({
+            images: items,
             draftPin: pending.draftPin,
             editingImageId: pending.editingImageId,
             editingCommentId: pending.editingCommentId,
@@ -349,24 +404,25 @@ export class PinpointStore {
             flushed.imageId &&
             flushed.comments
           ) {
-            const targetImg = loaded.find((i) => i.id === flushed.imageId);
+            const targetImg = items.find((i) => i.id === flushed.imageId);
             if (targetImg) {
               if (flushed.nextPinNumber !== undefined) {
                 targetImg.nextPinNumber = flushed.nextPinNumber;
               }
-              targetImg.comments = flushed.comments;
-              this.persistImage(targetImg);
+              (targetImg as CommentItemState).comments = flushed.comments;
+              this.persistItem(targetImg);
             }
           }
         }
       }
 
       this.images = loaded;
+      this.documents = loadedDocuments;
 
-      if (meta.activeImageId && loaded.some((img) => img.id === meta.activeImageId)) {
+      if (meta.activeImageId && items.some((item) => item.id === meta.activeImageId)) {
         this.activeImageId = meta.activeImageId;
       } else {
-        this.activeImageId = loaded[0]?.id ?? null;
+        this.activeImageId = this.items[0]?.id ?? null;
       }
     } catch {
       this.pushError("Could not read saved session from IndexedDB.");
@@ -384,8 +440,11 @@ export class PinpointStore {
     });
   }
 
-  private persistImage(image: LoadedImage): void {
-    void saveStoredImage(toStoredRecord(image))
+  private persistItem(image: LoadedItem): void {
+    void (isDocument(image)
+      ? saveStoredDocument(toStoredDocument(image))
+      : saveStoredImage(toStoredRecord(image))
+    )
       .then(() => {
         if (!this.draftPin && !this.editingCommentId) {
           clearPendingEditorSync();
@@ -439,14 +498,46 @@ export class PinpointStore {
     this.persistMeta();
   }
 
+  private nextOrder(): number {
+    return Math.max(-1, ...this.items.map((item) => item.order)) + 1;
+  }
+
+  private addFile(item: IncomingFile): Promise<string> {
+    return isMarkdownFile(item.file.name, item.file.type)
+      ? this.addDocument(item)
+      : this.addImage(item);
+  }
+
+  private async addDocument(item: IncomingFile): Promise<string> {
+    const data = await item.file.arrayBuffer();
+    const parsed = new MarkdownDocument(decodeMarkdown(data));
+    const sha256 = await sha256Hex(new Uint8Array(data));
+    const record: LoadedDocument = {
+      id: `doc-${this.nextImageSeq}`,
+      order: this.nextOrder(),
+      file: item.file.name,
+      path: item.path,
+      absolutePath: item.absolutePath,
+      source: item.source,
+      sha256,
+      type: "text/markdown",
+      bytes: data.byteLength,
+      nextPinNumber: 1,
+      comments: [],
+      data,
+      parsed
+    };
+    this.nextImageSeq += 1;
+    this.documents = [...this.documents, record];
+    this.persistItem(record);
+    return record.id;
+  }
+
   private async addImage(item: IncomingFile): Promise<string> {
     const decoded = await decodeIncomingFile(item);
     const id = `img-${this.nextImageSeq}`;
     this.nextImageSeq += 1;
-    const order =
-      this.images.length > 0
-        ? Math.max(...this.images.map((i) => i.order)) + 1
-        : 0;
+    const order = this.nextOrder();
 
     const record: LoadedImage = {
       id,
@@ -472,7 +563,7 @@ export class PinpointStore {
     };
 
     this.images = [...this.images, record];
-    this.persistImage(record);
+    this.persistItem(record);
     return id;
   }
 
@@ -488,14 +579,16 @@ export class PinpointStore {
     try {
       for (const item of incoming) {
         try {
-          const id = await this.addImage(item);
+          const id = await this.addFile(item);
           if (!firstAddedId) {
             firstAddedId = id;
           }
           addedCount += 1;
         } catch {
           this.pushError(
-            `Could not decode "${item.path}". The browser cannot decode this file format.`
+            isMarkdownFile(item.file.name, item.file.type)
+              ? `Could not read "${item.path}". The file is not UTF-8 text.`
+              : `Could not decode "${item.path}". The browser cannot decode this file format.`
           );
         }
       }
@@ -504,10 +597,9 @@ export class PinpointStore {
         this.selectImage(firstAddedId);
         this.persistMeta();
         if (addedCount === 1) {
-          const added = this.images.find((i) => i.id === firstAddedId);
-          this.announce(`Opened ${added?.file ?? "image"}.`);
+          this.announce(`Opened ${this.findItem(firstAddedId)?.file ?? "file"}.`);
         } else {
-          this.announce(`Opened ${addedCount} images.`);
+          this.announce(`Opened ${addedCount} files.`);
         }
       }
     } finally {
@@ -551,13 +643,13 @@ export class PinpointStore {
    * Auto-save active draft or edited comment if it has non-empty text, or drop
    * an empty draft. Called on any editor close except explicit Escape/Cancel.
    */
-  flushEditor(): PinComment | null {
+  flushEditor(): AnyComment | null {
     if (!this.draftPin && !this.editingCommentId) {
       return null;
     }
 
-    const result = flushEditorState({
-      images: this.images,
+    const result = flushEditorState<AnyComment>({
+      images: this.items,
       draftPin: this.draftPin,
       editingImageId: this.activeImageId,
       editingCommentId: this.editingCommentId,
@@ -569,25 +661,24 @@ export class PinpointStore {
     this.editorText = "";
 
     if (result.action === "commit-draft" && result.imageId && result.comment) {
-      const img = this.images.find((i) => i.id === result.imageId);
+      const img = this.findItem(result.imageId);
       if (img && result.comments && result.nextPinNumber !== undefined) {
         img.nextPinNumber = result.nextPinNumber;
-        img.comments = result.comments;
+        (img as CommentItemState).comments = result.comments;
         this.selectedCommentId = result.comment.id;
-        this.persistImage(img);
-        this.announce(
-          `Saved pin #${result.comment.number} at ${result.comment.x}, ${result.comment.y}.`
-        );
+        this.persistItem(img);
+        const place = "x" in result.comment ? ` at ${result.comment.x}, ${result.comment.y}` : "";
+        this.announce(`Saved ${labelOf(result.comment)}${place}.`);
       }
       return result.comment;
     }
 
     if (result.action === "update-comment" && result.imageId && result.comment) {
-      const img = this.images.find((i) => i.id === result.imageId);
+      const img = this.findItem(result.imageId);
       if (img && result.comments) {
-        img.comments = result.comments;
-        this.persistImage(img);
-        this.announce(`Updated pin #${result.comment.number}.`);
+        (img as CommentItemState).comments = result.comments;
+        this.persistItem(img);
+        this.announce(`Updated ${labelOf(result.comment)}.`);
       }
       return result.comment;
     }
@@ -596,7 +687,7 @@ export class PinpointStore {
   }
 
   selectImage(id: string): void {
-    if (!this.images.some((img) => img.id === id)) {
+    if (!this.findItem(id)) {
       return;
     }
     this.flushEditor();
@@ -611,16 +702,27 @@ export class PinpointStore {
       return;
     }
     img.viewport = {...viewport};
+    this.persistViewLater(imageId);
+  }
 
+  updateScroll(documentId: string, scrollTop: number): void {
+    const doc = this.documents.find((item) => item.id === documentId);
+    if (doc) {
+      doc.scrollTop = scrollTop;
+      this.persistViewLater(documentId);
+    }
+  }
+
+  private persistViewLater(imageId: string): void {
     const existingTimer = this.viewportSaveTimers.get(imageId);
     if (existingTimer) {
       clearTimeout(existingTimer);
     }
     const timer = setTimeout(() => {
       this.viewportSaveTimers.delete(imageId);
-      const current = this.images.find((i) => i.id === imageId);
+      const current = this.findItem(imageId);
       if (current) {
-        this.persistImage(current);
+        this.persistItem(current);
       }
     }, 300);
     this.viewportSaveTimers.set(imageId, timer);
@@ -646,13 +748,28 @@ export class PinpointStore {
     };
   }
 
+  startDraftComment(range: TextRange): void {
+    const doc = this.activeDocument;
+    if (!doc) {
+      return;
+    }
+    this.flushEditor();
+    this.selectedCommentId = null;
+    this.draftPin = {
+      imageId: doc.id,
+      number: doc.nextPinNumber,
+      start: range.start,
+      end: range.end
+    };
+  }
+
   cancelDraftPin(): void {
     this.draftPin = null;
     this.editorText = "";
     clearPendingEditorSync();
   }
 
-  commitDraftPin(text: string): PinComment | null {
+  commitDraftPin(text: string): AnyComment | null {
     this.editorText = text;
     return this.flushEditor();
   }
@@ -670,7 +787,7 @@ export class PinpointStore {
 
     this.selectedCommentId = commentId;
     if (options.edit && commentId) {
-      const target = this.activeImage?.comments.find((c) => c.id === commentId);
+      const target = this.findComment(commentId);
       if (target) {
         this.editingCommentId = commentId;
         this.editorText = target.text;
@@ -686,7 +803,7 @@ export class PinpointStore {
       return;
     }
     this.flushEditor();
-    const target = this.activeImage?.comments.find((c) => c.id === commentId);
+    const target = this.findComment(commentId);
     if (!target) {
       return;
     }
@@ -707,7 +824,7 @@ export class PinpointStore {
       this.flushEditor();
       return;
     }
-    const img = this.activeImage;
+    const img = this.activeItem;
     if (!img) {
       return;
     }
@@ -715,14 +832,14 @@ export class PinpointStore {
     if (trimmed.length === 0) {
       return;
     }
-    const target = img.comments.find((c) => c.id === commentId);
+    const target = this.findComment(commentId);
     if (!target) {
       return;
     }
     target.text = text.replace(/\r\n?/g, "\n");
     target.updatedAt = new Date().toISOString();
-    this.persistImage(img);
-    this.announce(`Updated pin #${target.number}.`);
+    this.persistItem(img);
+    this.announce(`Updated ${labelOf(target)}.`);
   }
 
   moveComment(commentId: string, x: number, y: number, persistNow = true): void {
@@ -743,14 +860,14 @@ export class PinpointStore {
     target.color = samplePixelColor(img.bitmap, clamped.x, clamped.y);
     target.updatedAt = new Date().toISOString();
     if (persistNow) {
-      this.persistImage(img);
+      this.persistItem(img);
     }
   }
 
   nudgeSelectedComment(dx: number, dy: number): void {
     const img = this.activeImage;
     const comment = this.selectedComment;
-    if (!img || !comment) {
+    if (!img || !comment || !("x" in comment)) {
       return;
     }
     const next = clampPixel(
@@ -771,7 +888,7 @@ export class PinpointStore {
     ) {
       this.flushEditor();
     }
-    const img = this.activeImage;
+    const img: CommentItemState | null = this.activeItem;
     if (!img) {
       return;
     }
@@ -790,8 +907,8 @@ export class PinpointStore {
     }
 
     this.undoStack.push({imageId: img.id, comment: {...removed}});
-    this.persistImage(img);
-    this.showToast(`Deleted pin #${removed.number}`, true);
+    this.persistItem(img as LoadedItem);
+    this.showToast(`Deleted ${labelOf(removed)}`, true);
   }
 
   undoLastDelete(): boolean {
@@ -800,7 +917,7 @@ export class PinpointStore {
       return false;
     }
     this.flushEditor();
-    const img = this.images.find((i) => i.id === entry.imageId);
+    const img: CommentItemState | null = this.findItem(entry.imageId);
     if (!img) {
       return false;
     }
@@ -811,27 +928,34 @@ export class PinpointStore {
     this.draftPin = null;
     this.editorText = "";
     this.centerRequestCounter += 1;
-    this.persistImage(img);
+    this.persistItem(img as LoadedItem);
     this.persistMeta();
-    this.showToast(`Restored pin #${entry.comment.number}`, false);
+    this.showToast(`Restored ${labelOf(entry.comment)}`, false);
     return true;
   }
 
-  removeImage(imageId: string): void {
+  removeItem(imageId: string): void {
     this.flushEditor();
-    const idx = this.images.findIndex((i) => i.id === imageId);
-    if (idx === -1) {
+    const items = this.items;
+    const idx = items.findIndex((i) => i.id === imageId);
+    const removed = items[idx];
+    if (!removed) {
       return;
     }
-    const removed = this.images[idx]!;
-    removed.bitmap.close();
-    if (removed.thumbnailUrl) {
-      URL.revokeObjectURL(removed.thumbnailUrl);
+    if (!isDocument(removed)) {
+      removed.bitmap.close();
+      if (removed.thumbnailUrl) {
+        URL.revokeObjectURL(removed.thumbnailUrl);
+      }
     }
+    // A late save of the position would bring the removed file back.
+    clearTimeout(this.viewportSaveTimers.get(imageId));
+    this.viewportSaveTimers.delete(imageId);
 
     this.undoStack = this.undoStack.filter((u) => u.imageId !== imageId);
-    const remaining = this.images.filter((i) => i.id !== imageId);
-    this.images = remaining;
+    this.images = this.images.filter((i) => i.id !== imageId);
+    this.documents = this.documents.filter((i) => i.id !== imageId);
+    const remaining = this.items;
 
     if (this.activeImageId === imageId) {
       const next = remaining[Math.min(idx, remaining.length - 1)] ?? null;
@@ -841,7 +965,7 @@ export class PinpointStore {
       this.draftPin = null;
     }
 
-    void deleteStoredImage(imageId).catch(() => {});
+    void (isDocument(removed) ? deleteStoredDocument : deleteStoredImage)(imageId).catch(() => {});
     this.persistMeta();
     this.showToast(`Removed ${removed.file}`);
   }
@@ -858,6 +982,7 @@ export class PinpointStore {
     }
     this.viewportSaveTimers.clear();
     this.images = [];
+    this.documents = [];
     this.activeImageId = null;
     this.selectedCommentId = null;
     this.editingCommentId = null;
@@ -869,12 +994,13 @@ export class PinpointStore {
 
     await clearAllStored().catch(() => {});
     this.persistMeta();
-    this.showToast("Cleared all images and comments");
+    this.showToast("Cleared all files and comments");
   }
 
   getMarkdownForAgent(): string {
     this.flushEditor();
     const data = buildExportData(this.images, {
+      documents: this.documents,
       baseFolder: this.baseFolder,
       includeCrops: false
     });
@@ -884,6 +1010,7 @@ export class PinpointStore {
   getJsonExport(): string {
     this.flushEditor();
     const data = buildExportData(this.images, {
+      documents: this.documents,
       baseFolder: this.baseFolder,
       includeCrops: false
     });
@@ -892,17 +1019,18 @@ export class PinpointStore {
 
   async copyForAgent(): Promise<void> {
     this.flushEditor();
-    if (this.images.length === 0) {
+    if (this.items.length === 0) {
       return;
     }
     const markdown = this.getMarkdownForAgent();
     try {
       await navigator.clipboard.writeText(markdown);
-      const count = this.totalCommentCount;
-      const imgCount = this.images.length;
-      this.showToast(
-        `Copied Markdown (${imgCount} ${imgCount === 1 ? "image" : "images"}, ${count} ${count === 1 ? "comment" : "comments"})`
-      );
+      const parts = [
+        ...(this.images.length > 0 ? [count(this.images.length, "image")] : []),
+        ...(this.documents.length > 0 ? [count(this.documents.length, "document")] : []),
+        count(this.totalCommentCount, "comment")
+      ];
+      this.showToast(`Copied Markdown (${parts.join(", ")})`);
     } catch {
       this.pushError("Clipboard write failed. Check browser clipboard permissions.");
     }
@@ -910,7 +1038,7 @@ export class PinpointStore {
 
   downloadJson(): void {
     this.flushEditor();
-    if (this.images.length === 0) {
+    if (this.items.length === 0) {
       return;
     }
     const json = this.getJsonExport();
@@ -921,13 +1049,14 @@ export class PinpointStore {
 
   async downloadBundle(): Promise<void> {
     this.flushEditor();
-    if (this.images.length === 0 || this.isExportingBundle) {
+    if (this.items.length === 0 || this.isExportingBundle) {
       return;
     }
     this.isExportingBundle = true;
     try {
       const encoder = new TextEncoder();
       const data = buildExportData(this.images, {
+      documents: this.documents,
         baseFolder: this.baseFolder,
         includeCrops: true
       });
@@ -960,6 +1089,13 @@ export class PinpointStore {
             data: cropPng
           });
         }
+      }
+
+      for (const doc of this.documents) {
+        entries.push({
+          name: originalBundlePath(doc.id, doc.file),
+          data: new Uint8Array(doc.data)
+        });
       }
 
       const zipBytes = buildZip(entries);

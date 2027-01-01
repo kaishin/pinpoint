@@ -138,6 +138,31 @@ describe("session", () => {
     expect(readFileSync(session.markdownPath, "utf8")).toBe("# one,two");
   });
 
+  it("opens Markdown files that are named, and never replaces them with the comments", async () => {
+    const notes = join(root, "shots/notes.md");
+    writeFileSync(notes, "# Notes");
+    expect(collectImages([join(root, "shots")])).not.toContain(notes);
+    const start = (input) => startSession({inputs: [input], appDir: join(root, "app"), port: 0});
+    const documents = await start(notes);
+    try {
+      const {images} = await (await fetch(`${documents.url}session/manifest`)).json();
+      expect(images).toMatchObject([{name: "notes.md", type: "text/markdown"}]);
+      const response = await fetch(`${documents.url}session/annotations`, {
+        method: "PUT",
+        headers: {origin: new URL(documents.url).origin},
+        body: JSON.stringify({
+          json: JSON.stringify({schema: "pinpoint/1", images: [], documents: [{comments: [{}]}]}),
+          markdown: "# one"
+        })
+      });
+      expect(response.status).toBe(204);
+      expect(readFileSync(documents.markdownPath, "utf8")).toBe("# one");
+    } finally {
+      await documents.close();
+    }
+    await expect(start(documents.markdownPath)).rejects.toThrow("--out");
+  });
+
   it("finds the shared folder and rejects missing or empty input", () => {
     expect(commonFolder(["/a/b/1.png", "/a/bc/2.png"])).toBe("/a");
     expect(commonFolder(["/1.png", "/a/2.png"])).toBe("/");

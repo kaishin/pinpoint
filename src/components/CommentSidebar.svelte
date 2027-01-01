@@ -1,9 +1,10 @@
 <script lang="ts">
   import {areaFromPixel} from "../lib/coordinates";
-  import type {LoadedImage} from "../lib/types";
+  import type {SourceRange} from "../lib/markdown";
+  import type {AnyComment, LoadedItem} from "../lib/types";
 
   interface Props {
-    image: LoadedImage | null;
+    item: LoadedItem | null;
     selectedCommentId: string | null;
     showBaseFolder: boolean;
     baseFolder: string;
@@ -14,7 +15,7 @@
   }
 
   let {
-    image,
+    item,
     selectedCommentId,
     showBaseFolder,
     baseFolder,
@@ -26,9 +27,16 @@
 
   let listEl: HTMLUListElement | undefined = $state();
 
+  let image = $derived(item && "bitmap" in item ? item : null);
+  let parsed = $derived(item && "parsed" in item ? item.parsed : null);
+
   let sortedComments = $derived(
-    image ? [...image.comments].sort((a, b) => a.number - b.number) : []
+    item ? [...(item.comments as AnyComment[])].sort((a, b) => a.number - b.number) : []
   );
+
+  function linesOf({startLine, endLine}: SourceRange): string {
+    return startLine === endLine ? `line ${startLine}` : `lines ${startLine}–${endLine}`;
+  }
 
   // Scroll the highlighted comment into view when a pin is selected on the canvas
   $effect(() => {
@@ -71,10 +79,14 @@
   </div>
 
   <div class="comments-body">
-    {#if !image}
-      <p class="empty">Open an image to add comments.</p>
+    {#if !item}
+      <p class="empty">Open a file to add comments.</p>
     {:else if sortedComments.length === 0}
-      <p class="empty">Click any pixel on the image to drop a numbered pin.</p>
+      <p class="empty">
+        {parsed
+          ? "Select text in the document, then press Comment or the C key."
+          : "Click any pixel on the image to drop a numbered pin."}
+      </p>
     {:else}
       <ul class="comment-list" bind:this={listEl} role="list">
         {#each sortedComments as comment (comment.id)}
@@ -90,6 +102,9 @@
             >
               <div class="comment-top">
                 <span class="pin-num mono">#{comment.number}</span>
+                {#if "start" in comment && parsed}
+                  <span class="coords">{linesOf(parsed.sourceRange(comment))}</span>
+                {:else if "x" in comment && image}
                 <span class="coords mono">({comment.x}, {comment.y})</span>
                 <span class="area">
                   {areaFromPixel(
@@ -97,7 +112,11 @@
                     {width: image.width, height: image.height}
                   )}
                 </span>
+                {/if}
               </div>
+              {#if "start" in comment && parsed}
+                <p class="quote">{parsed.quote(comment)}</p>
+              {:else if "x" in comment}
               <div class="color-row mono">
                 {#if comment.color}
                   <span
@@ -110,6 +129,7 @@
                   <span>transparent</span>
                 {/if}
               </div>
+              {/if}
               <p class="comment-text">{comment.text}</p>
             </button>
             <div class="comment-actions">
@@ -137,7 +157,11 @@
   </div>
 
   <footer class="sidebar-footer">
-    <span>Arrow keys nudge selected pin 1 px · Drag pin to move · Drag canvas to pan</span>
+    <span>
+      {parsed
+        ? "Select text to comment · Click a highlight to edit its comment"
+        : "Arrow keys nudge selected pin 1 px · Drag pin to move · Drag canvas to pan"}
+    </span>
   </footer>
 </aside>
 
@@ -307,6 +331,20 @@
     height: 9px;
     border-radius: 2px;
     border: 1px solid var(--border-strong);
+  }
+
+  .quote {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
+    overflow: hidden;
+    margin: 2px 0;
+    padding-left: 8px;
+    border-left: 2px solid var(--border-strong);
+    color: var(--text-muted);
+    font-size: 12px;
+    word-break: break-word;
   }
 
   .comment-text {

@@ -19,6 +19,7 @@ const IMAGE_TYPES = {
   ".tif": "image/tiff",
   ".tiff": "image/tiff"
 };
+const DOCUMENT_TYPES = [".md", ".markdown", ".mdown", ".mkd"];
 const APP_TYPES = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
@@ -38,7 +39,10 @@ function filesIn(folder) {
   });
 }
 
-/** Files are taken as given. Folders give every image inside them. */
+const fileType = (path) =>
+  DOCUMENT_TYPES.includes(extname(path).toLowerCase()) ? "text/markdown" : imageType(path);
+
+/** Files are taken as given. Folders give every image inside them, but not their Markdown files. */
 export function collectImages(inputs) {
   const found = inputs.flatMap((input) => {
     const path = resolve(input);
@@ -92,8 +96,8 @@ function readBody(request) {
 }
 
 /**
- * Serves the built app together with the given images, and writes the comments to disk.
- * Only the listed images are readable. By default only this computer can reach the server.
+ * Serves the built app together with the given files, and writes the comments to disk.
+ * Only the listed files are readable. By default only this computer can reach the server.
  * With `host: "0.0.0.0"`, every device on its networks can, without a password.
  */
 export async function startSession({
@@ -118,13 +122,17 @@ export async function startSession({
   const folder = commonFolder(paths);
   const jsonPath = resolve(output ?? join(folder, "pinpoint-annotations.json"));
   const markdownPath = jsonPath.replace(/\.json$/i, "") + ".md";
+  // Saving would rename and replace the file that the person comments on.
+  if (paths.some((path) => path === jsonPath || path === markdownPath)) {
+    throw new Error("The comments would replace an opened file. Choose another place with --out.");
+  }
   const id = sessionIdFor(paths);
   const images = paths.map((path, index) => ({
     index,
     name: basename(path),
     path: relative(folder, path).split(sep).join("/"),
     absolutePath: path,
-    type: imageType(path) ?? ""
+    type: fileType(path) ?? ""
   }));
   let ownsOutput = false;
 
@@ -169,7 +177,10 @@ export async function startSession({
         const {json, markdown, done} = JSON.parse(await readBody(request));
         const data = JSON.parse(json);
         if (data.schema !== "pinpoint/1" || typeof markdown !== "string") return reply(400);
-        const count = data.images.reduce((sum, image) => sum + image.comments.length, 0);
+        const count = [...data.images, ...(data.documents ?? [])].reduce(
+          (sum, item) => sum + item.comments.length,
+          0
+        );
         if (count > 0 || ownsOutput || done) {
           keepEarlierOutput();
           write(jsonPath, json);

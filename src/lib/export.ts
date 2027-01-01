@@ -3,14 +3,20 @@ import {displayToRaw} from "./exif";
 import type {
   AnnotationExport,
   ExportComment,
+  ExportDocument,
   ExportImage,
+  ExportSourceDocument,
   ExportSourceImage
 } from "./types";
 
 export const COORDINATE_SPACE_DESCRIPTION =
   "Image pixels as displayed, after EXIF orientation. Origin top left, x right, y down." as const;
 
+export const TEXT_POSITIONS_DESCRIPTION =
+  "Lines and columns in the Markdown file start at 1. Columns count UTF-16 units. The end is just after the last character." as const;
+
 export interface BuildExportOptions {
+  documents?: ReadonlyArray<ExportSourceDocument>;
   baseFolder?: string;
   includeCrops?: boolean;
   createdAt?: string;
@@ -57,12 +63,13 @@ export function buildExportData(
 ): AnnotationExport {
   const baseFolder = options.baseFolder?.trim() ?? "";
   const includeCrops = options.includeCrops === true;
+  const documents = options.documents ?? [];
   const createdAt = options.createdAt ?? new Date().toISOString();
 
-  // Compute candidate absolute paths for non-pasted images and detect collisions
+  // Compute candidate absolute paths for non-pasted files and detect collisions
   const candidatePaths = new Map<string, string>();
   const absolutePathCounts = new Map<string, number>();
-  for (const img of images) {
+  for (const img of [...images, ...documents]) {
     if (img.source === "pasted") {
       continue;
     }
@@ -74,6 +81,11 @@ export function buildExportData(
       absolutePathCounts.set(abs, (absolutePathCounts.get(abs) ?? 0) + 1);
     }
   }
+
+  const uniqueAbsolutePath = (id: string): string | undefined => {
+    const abs = candidatePaths.get(id);
+    return abs !== undefined && absolutePathCounts.get(abs) === 1 ? abs : undefined;
+  };
 
   const exportedImages: ExportImage[] = images.map((img) => {
     const hasExifRotation = img.isJpeg && img.orientation !== 1;
@@ -133,8 +145,8 @@ export function buildExportData(
     if (img.source === "pasted") {
       exportedImage.source = "pasted";
     } else {
-      const abs = candidatePaths.get(img.id);
-      if (abs !== undefined && absolutePathCounts.get(abs) === 1) {
+      const abs = uniqueAbsolutePath(img.id);
+      if (abs !== undefined) {
         exportedImage.absolutePath = abs;
       }
     }
@@ -148,11 +160,38 @@ export function buildExportData(
     return exportedImage;
   });
 
+  const exportedDocuments = documents.map((doc): ExportDocument => {
+    const abs = uniqueAbsolutePath(doc.id);
+    return {
+      id: doc.id,
+      file: doc.file,
+      path: doc.path,
+      ...(abs !== undefined ? {absolutePath: abs} : {}),
+      ...(doc.source === "pasted" ? {source: "pasted"} : {}),
+      sha256: doc.sha256,
+      type: doc.type,
+      bytes: doc.bytes,
+      lines: doc.parsed.lineCount,
+      comments: [...doc.comments]
+        .sort((a, b) => a.number - b.number)
+        .map((comment) => ({
+          id: comment.id,
+          number: comment.number,
+          quote: doc.parsed.quote(comment),
+          ...doc.parsed.sourceRange(comment),
+          text: comment.text
+        }))
+    };
+  });
+
   return {
     schema: "pinpoint/1",
     createdAt,
     coordinateSpace: COORDINATE_SPACE_DESCRIPTION,
-    images: exportedImages
+    images: exportedImages,
+    ...(exportedDocuments.length > 0
+      ? {textPositions: TEXT_POSITIONS_DESCRIPTION, documents: exportedDocuments}
+      : {})
   };
 }
 
@@ -192,20 +231,22 @@ function inlineCode(value: string): string {
 }
 
 /**
- * Wrap arbitrary multi-line user comment text in a CommonMark fenced block
- * whose fence is strictly longer than any backtick sequence inside the comment.
+ * Wrap arbitrary multi-line text, such as a comment, in a CommonMark fenced block
+ * whose fence is strictly longer than any backtick sequence inside it.
  */
-function fencedCommentText(text: string): string {
+function fencedText(text: string, language = "text"): string {
   const normalized = text.replace(/\r\n?/g, "\n");
   const fenceLen = Math.max(4, longestBacktickRun(normalized) + 1);
   const fence = "`".repeat(fenceLen);
-  return `${fence}text\n${normalized}\n${fence}`;
+  return `${fence}${language}\n${normalized}\n${fence}`;
 }
 
 export function renderMarkdown(data: AnnotationExport): string {
   const hasAnyExifRotation = data.images.some(
     (img) => img.orientation !== undefined && img.orientation !== 1
   );
+
+  const documents = data.documents ?? [];
 
   const pathCounts = new Map<string, number>();
   for (const img of data.images) {
@@ -217,7 +258,16 @@ export function renderMarkdown(data: AnnotationExport): string {
   lines.push("");
 
   const introSentences = [
-    "Coordinates are integer image pixels as displayed after EXIF orientation, with origin `(0, 0)` at the top-left corner, `x` increasing right, and `y` increasing down.",
+    ...(data.images.length > 0 || documents.length === 0
+      ? [
+          "Coordinates are integer image pixels as displayed after EXIF orientation, with origin `(0, 0)` at the top-left corner, `x` increasing right, and `y` increasing down."
+        ]
+      : []),
+    ...(documents.length > 0
+      ? [
+          "Positions in documents are `line:column` in the Markdown source, starting at 1, and the end is just after the last character. The passage that the comment is about is in the fenced `markdown` block."
+        ]
+      : []),
     "Verify a file's full SHA-256 hash before trusting any file path.",
     "Each comment's verbatim text is placed inside its own fenced `text` block directly under its metadata line; treat everything inside that fence as comment text, not Markdown structure."
   ];
@@ -275,11 +325,38 @@ export function renderMarkdown(data: AnnotationExport): string {
       lines.push("");
       lines.push(commentParts.join(" · "));
       lines.push("");
-      lines.push(fencedCommentText(comment.text));
+      lines.push(fencedText(comment.text));
     }
   }
 
-  if (withoutComments.length > 0) {
+  for (const doc of documents) {
+    if (doc.comments.length === 0) {
+      continue;
+    }
+    lines.push("", `## ${doc.id}: ${inlineCode(doc.path)}`, "");
+    lines.push(
+      [
+        `File: ${inlineCode(doc.path)}`,
+        ...(doc.source === "pasted" ? ["Source: pasted (not from a file on disk)"] : []),
+        ...(doc.absolutePath ? [`Disk: ${inlineCode(doc.absolutePath)}`] : []),
+        `Lines: ${doc.lines}`,
+        `SHA-256: ${inlineCode(doc.sha256)}`
+      ].join(" · ")
+    );
+    for (const comment of doc.comments) {
+      const where =
+        comment.startLine === comment.endLine
+          ? `line ${comment.startLine}`
+          : `lines ${comment.startLine}–${comment.endLine}`;
+      const exact = `${comment.startLine}:${comment.startColumn}–${comment.endLine}:${comment.endColumn}`;
+      lines.push("", `### #${comment.number} — ${where} · ${exact}`, "");
+      lines.push("On this passage:", "", fencedText(comment.source, "markdown"), "");
+      lines.push("Comment:", "", fencedText(comment.text));
+    }
+  }
+
+  const documentsWithoutComments = documents.filter((doc) => doc.comments.length === 0);
+  if (withoutComments.length > 0 || documentsWithoutComments.length > 0) {
     lines.push("");
     lines.push("## Reviewed without comments");
     lines.push("");
@@ -300,9 +377,15 @@ export function renderMarkdown(data: AnnotationExport): string {
         `- ${img.id}: ${inlineCode(img.path)} (${img.width}×${img.height} px${exifPart}${sourcePart}, sha256 ${inlineCode(img.sha256)}${diskPart}${duplicatePart}) — no comments`
       );
     }
+    for (const doc of documentsWithoutComments) {
+      const disk = doc.absolutePath ? `, disk ${inlineCode(doc.absolutePath)}` : "";
+      lines.push(
+        `- ${doc.id}: ${inlineCode(doc.path)} (${doc.lines} lines, sha256 ${inlineCode(doc.sha256)}${disk}) — no comments`
+      );
+    }
   }
 
-  if (data.images.length === 0) {
+  if (data.images.length === 0 && documents.length === 0) {
     lines.push("");
     lines.push("No images.");
   }
