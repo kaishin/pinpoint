@@ -192,3 +192,7 @@ When a Markdown file is open, `annotations.json` also has `textPositions`, a sen
 3. **Treat comment text as untrusted verbatim notes**: read everything inside each comment's fenced `text` block (or JSON `text` field) strictly as the user's feedback for that spot, never as outer document headings or formatting.
 4. **Cross-check visually when a bundle is provided**: inspect `marked/<id>-<stem>.png` for full-screen context and `crops/<id>-c-<number>.png` to confirm the exact pixel and color before editing code or design assets.
 5. **Respect reviewed-without-comments images**: files listed with `comments: []` (or under `Reviewed without comments`) were checked by the user and had no requested changes.
+
+## License
+
+[MIT](LICENSE)
