@@ -17,6 +17,10 @@
   --danger-hover: #b91c1c;
   --danger-soft: #fef2f2;
   --focus-ring: #2563eb;
+  --highlight: #fef3b0;
+  --highlight-text: #18181b;
+  --highlight-selected: #facc15;
+  --highlight-selected-text: #18181b;
   --hud-bg: rgba(255, 255, 255, 0.94);
   --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
@@ -41,6 +45,8 @@
     --danger-hover: #f87171;
     --danger-soft: #2c1517;
     --focus-ring: #60a5fa;
+    --highlight: #57490f;
+    --highlight-text: #f4f4f5;
     --hud-bg: rgba(27, 27, 30, 0.94);
   }
 }
@@ -106,11 +112,13 @@ button:disabled {
 }
 
 ::highlight(pinpoint-comment) {
-  background-color: rgba(37, 99, 235, 0.2);
+  background-color: var(--highlight);
+  color: var(--highlight-text);
 }
 
 ::highlight(pinpoint-selected) {
-  background-color: rgba(37, 99, 235, 0.45);
+  background-color: var(--highlight-selected);
+  color: var(--highlight-selected-text);
 }
 
 .btn {
